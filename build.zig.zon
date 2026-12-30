@@ -1,0 +1,14 @@
+.{
+    .name = .zig_tray,
+    .version = "0.1.0",
+    .fingerprint = 0xf392474639ff692,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "LICENSE",
+        "README.md",
+    },
+}

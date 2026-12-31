@@ -399,6 +399,7 @@ pub const Backend = struct {
     title_buf: [256]u8 = @splat(0),
     icon_name_buf: [512]u8 = @splat(0),
     icon_theme_buf: [4096]u8 = @splat(0),
+    notif_icon_buf: [4104]u8 = @splat(0),
     prev_icon_path: [4096]u8 = @splat(0),
     prev_icon_path_len: usize = 0,
 
@@ -493,7 +494,7 @@ pub const Backend = struct {
         appendStr(&it, self.appIdZ());
         var replaces: u32 = self.notifs.daemonIdForKey(key_hash);
         _ = dbus_message_iter_append_basic(&it, T_UINT32, @ptrCast(&replaces));
-        appendStr(&it, if (n.icon) |ic| ic.ptr else self.iconNameZ());
+        appendStr(&it, if (n.icon) |ic| ic.ptr else self.notifIconZ());
         appendStr(&it, n.title.ptr);
         appendStr(&it, n.text.ptr);
 
@@ -652,6 +653,7 @@ pub const Backend = struct {
             self.unlinkPrevIcon();
             self.have_icon = false;
             self.icon_sig_valid = false;
+            self.notif_icon_buf[0] = 0;
             return;
         };
         if (self.icon_sig_valid and next_sig == self.icon_sig and self.have_icon) return;
@@ -659,6 +661,7 @@ pub const Backend = struct {
         self.icon_sig_valid = true;
         self.icon_seq +%= 1;
         self.have_icon = false;
+        self.notif_icon_buf[0] = 0;
 
         if (spec.icon_data) |data| {
             if (data.len > 0) self.setIconFromData(data);
@@ -678,6 +681,13 @@ pub const Backend = struct {
         if (std.mem.findScalarLast(u8, base, '.')) |dot| base = base[0..dot];
         copyZ(&self.icon_theme_buf, dir);
         copyZ(&self.icon_name_buf, base);
+        if (full.len > 0 and full[0] == '/') {
+            _ = std.mem.printSentinel(&self.notif_icon_buf, "file://{s}", .{full}, 0) catch {
+                self.notif_icon_buf[0] = 0;
+            };
+        } else {
+            self.notif_icon_buf[0] = 0;
+        }
         self.have_icon = true;
     }
 
@@ -695,7 +705,16 @@ pub const Backend = struct {
         self.prev_icon_path_len = path.len;
         copyZ(&self.icon_theme_buf, dir);
         copyZ(&self.icon_name_buf, name);
+        _ = std.mem.printSentinel(&self.notif_icon_buf, "file://{s}", .{path}, 0) catch {
+            self.notif_icon_buf[0] = 0;
+        };
         self.have_icon = true;
+    }
+
+    fn notifIconZ(self: *const Backend) [*:0]const u8 {
+        if (!self.have_icon) return "";
+        if (self.notif_icon_buf[0] != 0) return @ptrCast(&self.notif_icon_buf);
+        return self.iconNameZ();
     }
 
     fn appIdZ(self: *const Backend) [*:0]const u8 {
@@ -1019,3 +1038,18 @@ pub const Backend = struct {
         dbus_message_unref(m);
     }
 };
+
+test "linux backend: setIconFromData emits file:// URI for notifications and cleans up" {
+    var b: Backend = .{ .gpa = std.testing.allocator, .sink = .{ .on_event = struct {
+        fn noop(_: ?*anyopaque, _: model.TrayEvent) void {}
+    }.noop } };
+    b.icon_seq = 1;
+    b.setIconFromData("PNGTEST");
+    defer b.unlinkPrevIcon();
+
+    try std.testing.expect(b.have_icon);
+    const notif_ic = std.mem.span(b.notifIconZ());
+    try std.testing.expect(std.mem.startsWith(u8, notif_ic, "file:///"));
+    try std.testing.expect(std.mem.endsWith(u8, notif_ic, ".png"));
+    try std.testing.expect(!std.mem.eql(u8, notif_ic, std.mem.span(b.iconNameZ())));
+}
